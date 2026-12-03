@@ -74,9 +74,28 @@ module X12
       }
     end
 
-    # Try to parse the current element one more time if required. Returns the rest of the string
-    # or the same string if no more repeats are found or required.
+    class << self
+      # Selects how repeated elements are parsed. false (default) keeps the original
+      # recursive parsing; true parses repeats iteratively, which large files need.
+      # Set it around a parse call; it applies to every parse in the process meanwhile.
+      attr_accessor :iterative_repeats
+    end
+    self.iterative_repeats = false
+
+    # Parse further repeats of this element. Returns the rest of the string, or the same
+    # string if no more repeats are found or allowed.
     def do_repeats(s)
+      if X12::Base.iterative_repeats
+        do_repeats_iterative(s)
+      else
+        do_repeats_recursive(s)
+      end
+    end
+
+    # Original behavior: each repeat is parsed from inside the previous one, so the call
+    # depth grows with the number of repeats. A file with thousands of claims under one
+    # LX overflows the stack (SystemStackError).
+    def do_repeats_recursive(s)
       if self.repeats.end > 1
         possible_repeat = self.dup
         p_s = possible_repeat.parse(s)
@@ -86,7 +105,29 @@ module X12
         end # if parsed
       end # more repeats
       s
-    end # do_repeats
+    end # do_repeats_recursive
+
+    # Same result as do_repeats_recursive without the growing call depth: the first
+    # element parses the repeats one after another and chains them through next_repeat.
+    # The copies being tried are flagged so their own parse does not start a nested chain.
+    def do_repeats_iterative(s)
+      return s unless self.repeats.end > 1
+      return s if @parsing_repeat
+
+      last = self
+      loop do
+        candidate = last.dup
+        candidate.instance_variable_set(:@parsing_repeat, true)
+        rest = candidate.parse(s)
+        candidate.remove_instance_variable(:@parsing_repeat)
+        break unless rest
+
+        s = rest
+        last.next_repeat = candidate
+        last = candidate
+      end
+      s
+    end # do_repeats_iterative
 
     # Empty out the current element
     def set_empty!
